@@ -74,13 +74,17 @@ jobs:
       id-token: write   # npm trusted publishing (no token) and provenance
     steps:
       - uses: actions/checkout@v4
-      # No registry-url here: it would set a placeholder NODE_AUTH_TOKEN,
-      # which npm would try instead of trusted publishing.
+      # As in npm's trusted publishing docs: Node 24 ships npm 11 (11.5.1+
+      # is needed), and registry-url points npm at the public registry.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - name: npm with trusted publishing support (11.5.1+)
-        run: npm install -g npm@^11.5.1 && npm --version
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Tool versions
+        run: |
+          node --version
+          npm --version
+          [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && echo "OIDC token available" || echo "::warning::No OIDC token: is id-token: write set?"
       - name: Build and check
         run: |
           npm pack --dry-run 2>&1 | tee pack.txt
@@ -93,4 +97,5 @@ jobs:
             echo "claude-desktop-profiles@$v is already on npm"
             exit 0
           fi
-          npm publish --access public
+          # Verbose output shows the trusted publishing exchange if it fails.
+          npm publish --access public --loglevel verbose
