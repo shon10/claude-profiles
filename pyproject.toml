@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "claude-desktop-profiles"
-version = "0.1.0"
+version = "0.1.1"
 description = "Run more than one Claude desktop account side by side on macOS (unofficial)."
 readme = "README.md"
 license = { text = "MIT" }

@@ -89,6 +89,14 @@ check "list --json"              '[ "$(printf "%s" "$out" | jq_js "o.profiles.ma
 printf ' 222 %s --user-data-dir=%s\n' "$EXE" "$DATA" > "$T/ps.txt"
 out=$(runj list)
 check "list sees an open profile" '[ "$(printf "%s" "$out" | jq_js "o.profiles[1].open+\"/\"+o.profiles[1].pid")" = true/222 ]' "$out"
+
+# Regression: many Claude processes, with SIGPIPE ignored as under Node.js.
+{ printf ' 111 %s\n' "$EXE"; for i in $(seq 300 900); do printf ' %s %s --user-data-dir=/x/%s\n' "$i" "$EXE" "$i"; done; } > "$T/ps.txt"
+out=$( (trap '' PIPE; "$SH" "$CP" --json list 2>&1) ); code=$?
+check "list --json with many Claude processes" '[ "$code" = 0 ] && [ "$(printf "%s" "$out" | jq_js "o.profiles[0].pid")" = 111 ]' "exit $code: ${out:0:300}"
+out=$( ("$SH" "$CP" --json list 2>&1) ); code=$?
+check "same, with SIGPIPE at default" '[ "$code" = 0 ]' "exit $code: ${out:0:300}"
+printf ' 222 %s --user-data-dir=%s\n' "$EXE" "$DATA" > "$T/ps.txt"
 out=$(run theme Test light);     check "theme refuses while open" '[[ "$out" == *"is open"* ]]' "$out"
 : > "$T/ps.txt"
 
