@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = [
     "Check",

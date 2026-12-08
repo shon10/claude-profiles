@@ -147,7 +147,10 @@ check "remove bins the app, keeps data" '[ ! -e "$APP" ] && [ -d "$T/Trash/Claud
 run create Test >/dev/null
 out=$(runj --yes remove Test --data)
 check "remove --data bins the data" '[ "$(printf "%s" "$out" | jq_js "o.dataRemoved")" = true ] && [ ! -e "$DATA" ] && [ -d "$T/Trash/Claude-Test" ]' "$out"
-check "same name in Bin is kept"  '[ "$(ls "$T/Trash" | grep -c "^Claude Test")" = 2 ]'
+# create --force, remove and remove --data each binned a "Claude Test.app", often within one second.
+check "same name in Bin is kept"  '[ "$(ls "$T/Trash" | grep -c "^Claude Test")" = 3 ] && [ -z "$(find "$T/Trash" -mindepth 2 -maxdepth 2 -name "Claude Test*.app")" ]' "$(ls "$T/Trash")"
+mkdir -p "$T/x"; for i in 1 2 3; do mkdir -p "$T/x/Same.app"; "$SH" -c 'source /dev/stdin' <<< "$(sed -n "/^trash() {/,/^}/p" "$CP"); TRASH_DIR=\"$T/Trash2\"; lsregister() { :; }; trash \"$T/x/Same.app\""; done
+check "binning one name 3 times in a second" '[ "$(ls "$T/Trash2" | grep -c "^Same")" = 3 ]' "$(ls "$T/Trash2" 2>&1)"
 
 printf '\n%d passed, %d failed (bash %s)\n' "$pass" "$fail" "$("$SH" -c 'echo $BASH_VERSION')"
 [ "$fail" = 0 ]
