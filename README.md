@@ -184,9 +184,24 @@ npm test                                              # Node.js library
 bash tests/check-versions.sh                          # versions match everywhere
 ```
 
-To release: bump the version in the six places `tests/check-versions.sh` lists, tag `vX.Y.Z`, push the tag, then put the tag tarball's SHA-256 in the formula (`curl -sL https://github.com/shon10/claude-profiles/archive/refs/tags/vX.Y.Z.tar.gz | shasum -a 256`).
-
 Issues and pull requests are welcome.
+
+## Releasing
+
+Publishing a GitHub release runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which tests everything and uploads the Python package to PyPI and the Node.js package to npm (both as `claude-desktop-profiles`).
+
+**One-time setup** (in a fork, use your own names):
+
+1. **PyPI**, no token needed. On pypi.org go to *Your account → Publishing → Add a new pending publisher* and enter: PyPI project `claude-desktop-profiles`, owner `shon10`, repository `claude-profiles`, workflow `release.yml`, environment `pypi`.
+2. **npm.** On npmjs.com go to *Access Tokens → Generate New Token → Granular Access Token* with read and write access to packages. In this repo go to *Settings → Secrets and variables → Actions → New repository secret*, name it `NPM_TOKEN` and paste the token.
+
+**Each release:**
+
+1. Bump the version in the six places `bash tests/check-versions.sh` checks.
+2. Commit, then create a release with tag `vX.Y.Z` (`gh release create vX.Y.Z`). The workflow refuses to publish if the tag and version don't match, and skips versions that are already published.
+3. Update the Homebrew formula's `sha256` for the new tag: `curl -sL https://github.com/shon10/claude-profiles/archive/refs/tags/vX.Y.Z.tar.gz | shasum -a 256`.
+
+To check the workflow without uploading anything, run it from the Actions tab with **Run workflow**; that's a dry run unless you untick it. Unticking it publishes the version on the branch you pick.
 
 ## License
 
