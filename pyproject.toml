@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "claude-desktop-profiles"
+version = "0.1.0"
+description = "Run more than one Claude desktop account side by side on macOS (unofficial)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.8"
+keywords = ["claude", "claude-desktop", "multiple-accounts", "profiles", "macos"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Environment :: MacOS X",
+  "Intended Audience :: Developers",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Topic :: Utilities",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/shon10/claude-profiles"
+Issues = "https://github.com/shon10/claude-profiles/issues"
+
+[project.scripts]
+claude-profiles = "claude_profiles.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/claude_profiles"]
+
+# The CLI script is the single source of truth; ship it inside the package.
+[tool.hatch.build.targets.wheel.force-include]
+"bin/claude-profiles" = "claude_profiles/_bin/claude-profiles"
+
+[tool.hatch.build.targets.sdist]
+include = ["bin/", "python/", "tests/", "README.md", "LICENSE"]
