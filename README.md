@@ -209,7 +209,8 @@ Publishing a GitHub release runs [`.github/workflows/release.yml`](.github/workf
 
 1. Bump the version in the six places `bash tests/check-versions.sh` checks.
 2. Commit, then create a release with tag `vX.Y.Z` (`gh release create vX.Y.Z`). The workflow refuses to publish if the tag and version don't match, and skips versions that are already published.
-3. Update the Homebrew formula's `sha256` for the new tag: `curl -sL https://github.com/shon10/claude-profiles/archive/refs/tags/vX.Y.Z.tar.gz | shasum -a 256`.
+3. If npm's *Publishing access* requires two-factor authentication, the new version waits in *Staged Packages* on npmjs.com until you approve it there.
+4. Update the Homebrew formula's `sha256` for the new tag: `curl -sL https://github.com/shon10/claude-profiles/archive/refs/tags/vX.Y.Z.tar.gz | shasum -a 256`.
 
 To check the workflow without uploading anything, run it from the Actions tab with **Run workflow**; that's a dry run unless you untick it. Unticking it publishes the version on the branch you pick.
 
