@@ -1,6 +1,8 @@
 # claude-profiles
 
 [![CI](https://github.com/shon10/claude-profiles/actions/workflows/ci.yml/badge.svg)](https://github.com/shon10/claude-profiles/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/claude-desktop-profiles)](https://pypi.org/project/claude-desktop-profiles/)
+[![npm](https://img.shields.io/npm/v/claude-desktop-profiles)](https://www.npmjs.com/package/claude-desktop-profiles)
 
 Run more than one Claude desktop account side by side on macOS: work and personal, two clients, a Pro and a Max plan. Use it as a command, or as a library from Python, Node.js/TypeScript or any language that can run a command.
 
@@ -44,12 +46,14 @@ brew install claude-profiles
 
 **Python** (3.8+, also installs the library)
 ```bash
-pip install git+https://github.com/shon10/claude-profiles
+pip install claude-desktop-profiles
 ```
+For just the command, `pipx install claude-desktop-profiles` keeps it in its own environment.
 
-**Node.js** (18+, also installs the library)
+**Node.js** (18+)
 ```bash
-npm install -g github:shon10/claude-profiles
+npm install -g claude-desktop-profiles   # the command
+npm install claude-desktop-profiles      # the library, in your project
 ```
 
 **No package manager**
@@ -59,6 +63,8 @@ sudo chmod +x /usr/local/bin/claude-profiles
 ```
 
 Needs macOS and the [Claude desktop app](https://claude.ai/download) in `/Applications`.
+
+To try unreleased changes, install from GitHub instead: `pip install git+https://github.com/shon10/claude-profiles` or `npm install github:shon10/claude-profiles`.
 
 ## Use it
 
@@ -88,6 +94,8 @@ If Claude ever asks a profile to sign in again, run `claude-profiles login <name
 
 ### Python
 
+`pip install claude-desktop-profiles`, then:
+
 ```python
 import claude_profiles as cp
 
@@ -107,6 +115,8 @@ for check in report.failed():
 Functions: `list_profiles`, `get_profile`, `shared_accounts`, `create`, `login`, `open_profile`, `set_theme`, `remove`, `doctor`, `version`. They return typed dataclasses (`Profile`, `LoginResult`, `DoctorReport`, `Check`, `RemoveResult`) and raise `ClaudeProfilesError` (with `.exit_code` and `.stderr`) on errors. No dependencies.
 
 ### Node.js / TypeScript
+
+`npm install claude-desktop-profiles`, then:
 
 ```ts
 import { create, login, listProfiles, doctor } from 'claude-desktop-profiles';
@@ -190,10 +200,10 @@ Issues and pull requests are welcome.
 
 Publishing a GitHub release runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which tests everything and uploads the Python package to PyPI and the Node.js package to npm (both as `claude-desktop-profiles`).
 
-**One-time setup** (in a fork, use your own names):
+**One-time setup.** Both registries use trusted publishing: they accept uploads from this repo's release workflow, so there are no tokens to create, store or renew. In a fork, use your own names.
 
-1. **PyPI**, no token needed. On pypi.org go to *Your account → Publishing → Add a new pending publisher* and enter: PyPI project `claude-desktop-profiles`, owner `shon10`, repository `claude-profiles`, workflow `release.yml`, environment `pypi`.
-2. **npm.** On npmjs.com go to *Access Tokens → Generate New Token → Granular Access Token* with read and write access to packages. In this repo go to *Settings → Secrets and variables → Actions → New repository secret*, name it `NPM_TOKEN` and paste the token.
+1. **PyPI.** On pypi.org go to *Your account → Publishing → Add a new pending publisher* and enter: PyPI project `claude-desktop-profiles`, owner `shon10`, repository `claude-profiles`, workflow `release.yml`, environment `pypi`.
+2. **npm.** npm only offers trusted publishing for a package that already exists, so a brand-new package (a fork with a new name) needs its first version published by hand: `npm publish --access public` from the repo folder. Then on npmjs.com open the package → *Settings → Trusted Publisher → GitHub Actions* and enter: user `shon10`, repository `claude-profiles`, workflow `release.yml` (leave the environment empty). Under *Publishing access*, choosing *Require two-factor authentication and disallow tokens* stops anyone publishing with a stolen token.
 
 **Each release:**
 

@@ -2,7 +2,8 @@
 #
 # Runs when a GitHub release is published, or by hand from the Actions tab
 # ("Run workflow"): by hand it only builds and checks, unless you untick
-# "dry run". One-time setup is in README.md under "Releasing".
+# "dry run". Both registries use trusted publishing, so this repo holds no
+# tokens. One-time setup is in README.md under "Releasing".
 
 name: Release
 
@@ -70,15 +71,16 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     permissions:
-      id-token: write   # npm provenance
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      id-token: write   # npm trusted publishing (no token) and provenance
     steps:
       - uses: actions/checkout@v4
+      # No registry-url here: it would set a placeholder NODE_AUTH_TOKEN,
+      # which npm would try instead of trusted publishing.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
+      - name: npm with trusted publishing support (11.5.1+)
+        run: npm install -g npm@^11.5.1 && npm --version
       - name: Build and check
         run: |
           npm pack --dry-run 2>&1 | tee pack.txt
@@ -86,13 +88,9 @@ jobs:
       - name: Publish
         if: env.PUBLISH == 'true'
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::The NPM_TOKEN secret isn't set, so npm was skipped. See README.md > Releasing."
-            exit 1
-          fi
           v=$(node -p "require('./package.json').version")
           if npm view "claude-desktop-profiles@$v" version >/dev/null 2>&1; then
             echo "claude-desktop-profiles@$v is already on npm"
             exit 0
           fi
-          npm publish --provenance --access public
+          npm publish --access public
