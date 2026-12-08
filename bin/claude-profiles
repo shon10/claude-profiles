@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-VERSION="0.1.1"
+VERSION="0.1.2"
 
 CLAUDE_APP="${CLAUDE_PROFILES_CLAUDE_APP:-/Applications/Claude.app}"
 APPS_DIR="${CLAUDE_PROFILES_APPS_DIR:-/Applications}"
@@ -121,16 +121,20 @@ lsregister() { [ "$TEST_MODE" = 1 ] || "$LSREGISTER" "$@" >/dev/null 2>&1 || tru
 
 # Move something to the Bin, keeping both copies if a file of that name is there.
 trash() {
-  local src="$1" base dest stamp
+  local src="$1" base dest stamp suffix n=0
   base=$(basename "$src")
   dest="$TRASH_DIR/$base"
-  if [ -e "$dest" ]; then
-    stamp=$(date +%H%M%S)
+  stamp=$(date +%H%M%S)
+  # Never reuse a name: mv into an existing folder would nest it inside.
+  while [ -e "$dest" ]; do
+    n=$((n + 1))
+    suffix=" $stamp"
+    [ "$n" = 1 ] || suffix="$suffix-$n"
     case "$base" in
-      *.*) dest="$TRASH_DIR/${base%.*} $stamp.${base##*.}" ;;
-      *)   dest="$TRASH_DIR/$base $stamp" ;;
+      *.*) dest="$TRASH_DIR/${base%.*}$suffix.${base##*.}" ;;
+      *)   dest="$TRASH_DIR/$base$suffix" ;;
     esac
-  fi
+  done
   case "$src" in *.app) lsregister -u "$src" ;; esac
   mkdir -p "$TRASH_DIR"
   mv "$src" "$dest"
