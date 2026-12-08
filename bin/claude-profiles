@@ -1,0 +1,768 @@
+#!/usr/bin/env bash
+# claude-profiles: run more than one Claude desktop account side by side on macOS.
+# https://github.com/shon10/claude-profiles
+#
+# Unofficial community tool. Not made, endorsed or supported by Anthropic.
+# It never edits or copies Claude.app; each profile is a tiny launcher that
+# opens the real Claude.app with its own data folder (and so its own login).
+#
+# This script is the whole tool. The Python and Node.js libraries call it with
+# --json, so a fork only has to change this one file.
+#
+# Works with the macOS system bash (3.2) and newer.
+
+set -euo pipefail
+
+VERSION="0.1.0"
+
+CLAUDE_APP="${CLAUDE_PROFILES_CLAUDE_APP:-/Applications/Claude.app}"
+APPS_DIR="${CLAUDE_PROFILES_APPS_DIR:-/Applications}"
+SUPPORT_DIR="${CLAUDE_PROFILES_SUPPORT_DIR:-$HOME/Library/Application Support}"
+TRASH_DIR="${CLAUDE_PROFILES_TRASH_DIR:-$HOME/.Trash}"
+SCAN_DIRS="${CLAUDE_PROFILES_SCAN_DIRS:-$APPS_DIR:$HOME/Applications}"
+CLAUDE_BUNDLE_ID="${CLAUDE_PROFILES_BUNDLE_ID:-com.anthropic.claudefordesktop}"
+
+# Test mode never touches macOS's app database, Spotlight or running apps.
+TEST_MODE="${CLAUDE_PROFILES_TEST_MODE:-0}"
+
+MARK_KEY="ClaudeProfilesName"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+# Exit codes
+EXIT_ERROR=1
+EXIT_USAGE=2
+EXIT_PROBLEMS=3   # doctor found problems it didn't fix
+
+ASSUME_YES=0
+JSON=0
+
+# ---------------------------------------------------------------- output
+
+die()   { printf 'claude-profiles: %s\n' "$*" >&2; exit "$EXIT_ERROR"; }
+usage_error() { printf 'claude-profiles: %s\n' "$*" >&2; exit "$EXIT_USAGE"; }
+warn()  { printf 'warning: %s\n' "$*" >&2; }
+# Messages for people. With --json they go to stderr so stdout stays pure JSON.
+info()  { if [ "$JSON" = 1 ]; then printf '%s\n' "$*" >&2; else printf '%s\n' "$*"; fi; }
+
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '"%s"' "$s"
+}
+json_str_or_null() { if [ -n "$1" ]; then json_str "$1"; else printf 'null'; fi; }
+json_bool() { if [ "$1" = 1 ] || [ "$1" = true ]; then printf 'true'; else printf 'false'; fi; }
+# Lines on stdin -> JSON array of strings.
+json_lines() {
+  local first=1 line
+  printf '['
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    [ "$first" = 1 ] || printf ','
+    json_str "$line"
+    first=0
+  done
+  printf ']'
+}
+
+confirm() {
+  [ "$ASSUME_YES" = 1 ] && return 0
+  [ -t 0 ] || die "$1 Re-run with --yes to confirm."
+  local ans
+  read -r -p "$1 [y/N] " ans
+  case "$ans" in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
+}
+
+# ---------------------------------------------------------------- profiles
+
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,30}$ ]]; }
+
+valid_theme() {
+  case "$1" in light|dark|system) return 0 ;; esac
+  usage_error "theme must be light, dark or system (got '$1')"
+}
+
+is_default() { [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = default ]; }
+
+data_dir() {
+  if is_default "$1"; then printf '%s/Claude' "$SUPPORT_DIR"
+  else printf '%s/Claude-%s' "$SUPPORT_DIR" "$1"; fi
+}
+
+app_path() {
+  if is_default "$1"; then printf '%s' "$CLAUDE_APP"
+  else printf '%s/Claude %s.app' "$APPS_DIR" "$1"; fi
+}
+
+need_claude() {
+  [ -d "$CLAUDE_APP" ] || die "Claude desktop not found at $CLAUDE_APP (set CLAUDE_PROFILES_CLAUDE_APP)."
+}
+
+# Prints the profile name stored in a launcher made by this tool, or fails.
+launcher_name() {
+  /usr/libexec/PlistBuddy -c "Print :$MARK_KEY" "$1/Contents/Info.plist" 2>/dev/null
+}
+
+bundle_id() {
+  /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$1/Contents/Info.plist" 2>/dev/null || true
+}
+
+handles_claude_links() {
+  plutil -extract CFBundleURLTypes xml1 -o - "$1/Contents/Info.plist" 2>/dev/null \
+    | grep -q '<string>claude</string>'
+}
+
+lsregister() { [ "$TEST_MODE" = 1 ] || "$LSREGISTER" "$@" >/dev/null 2>&1 || true; }
+
+# Move something to the Bin, keeping both copies if a file of that name is there.
+trash() {
+  local src="$1" base dest stamp
+  base=$(basename "$src")
+  dest="$TRASH_DIR/$base"
+  if [ -e "$dest" ]; then
+    stamp=$(date +%H%M%S)
+    case "$base" in
+      *.*) dest="$TRASH_DIR/${base%.*} $stamp.${base##*.}" ;;
+      *)   dest="$TRASH_DIR/$base $stamp" ;;
+    esac
+  fi
+  case "$src" in *.app) lsregister -u "$src" ;; esac
+  mkdir -p "$TRASH_DIR"
+  mv "$src" "$dest"
+}
+
+# Read one top-level key of a JSON file (empty if missing or null).
+json_get() {
+  [ -f "$1" ] || return 0
+  osascript -l JavaScript -e '
+function run(argv) {
+  ObjC.import("Foundation");
+  var s = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
+  if (s.isNil()) return "";
+  var o;
+  try { o = JSON.parse(ObjC.unwrap(s)); } catch (e) { return ""; }
+  var v = o[argv[1]];
+  return (v === undefined || v === null) ? "" : String(v);
+}' "$1" "$2"
+}
+
+# Set one top-level string key in a JSON file, keeping every other key.
+json_set() {
+  osascript -l JavaScript -e '
+function run(argv) {
+  ObjC.import("Foundation");
+  var o = {};
+  var s = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
+  if (!s.isNil()) o = JSON.parse(ObjC.unwrap(s));
+  o[argv[1]] = argv[2];
+  if (!$(JSON.stringify(o, null, 2)).writeToFileAtomicallyEncodingError(argv[0], true, $.NSUTF8StringEncoding, null))
+    throw new Error("could not write " + argv[0]);
+  return "";
+}' "$1" "$2" "$3" >/dev/null
+}
+
+account_of() { json_get "$(data_dir "$1")/config.json" lastKnownAccountUuid; }
+theme_of() {
+  local t
+  t=$(json_get "$(data_dir "$1")/config.json" userThemeMode)
+  printf '%s' "${t:-system}"
+}
+
+# "pid args" for every process. Tests can supply a fake list instead.
+ps_lines() {
+  if [ "$TEST_MODE" = 1 ]; then
+    [ -n "${CLAUDE_PROFILES_TEST_PS:-}" ] && cat "$CLAUDE_PROFILES_TEST_PS" 2>/dev/null || true
+  else
+    ps -axww -o pid=,args=
+  fi
+}
+
+stop_pid() {
+  if [ "$TEST_MODE" = 1 ]; then
+    if [ -n "${CLAUDE_PROFILES_TEST_PS:-}" ]; then
+      grep -v "^ *$1 " "$CLAUDE_PROFILES_TEST_PS" > "$CLAUDE_PROFILES_TEST_PS.tmp" || true
+      mv "$CLAUDE_PROFILES_TEST_PS.tmp" "$CLAUDE_PROFILES_TEST_PS"
+    fi
+  else
+    kill -TERM "$1" 2>/dev/null || true
+  fi
+}
+
+# Prints "pid<TAB>data dir" for every running Claude main process.
+running_instances() {
+  local exe="$CLAUDE_APP/Contents/MacOS/Claude" line pid args d
+  ps_lines | while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    pid="${line%% *}"
+    args="${line#* }"
+    case "$args" in
+      "$exe")
+        printf '%s\t%s\n' "$pid" "$SUPPORT_DIR/Claude" ;;
+      "$exe --user-data-dir="*)
+        d="${args#"$exe --user-data-dir="}"
+        d="${d%% --*}"
+        printf '%s\t%s\n' "$pid" "$d" ;;
+    esac
+  done
+}
+
+pid_of() {
+  local dir
+  dir=$(data_dir "$1")
+  running_instances | awk -F'\t' -v d="$dir" '$2 == d { print $1; exit }'
+}
+
+# All profiles: "default" plus every launcher this tool made.
+profile_names() {
+  echo default
+  local app
+  for app in "$APPS_DIR"/Claude\ *.app; do
+    [ -d "$app" ] || continue
+    launcher_name "$app" || continue
+  done
+}
+
+profile_exists() {
+  is_default "$1" && return 0
+  local app
+  app=$(app_path "$1")
+  [ -d "$app" ] && launcher_name "$app" >/dev/null
+}
+
+need_profile() {
+  profile_exists "$1" || die "no profile named '$1' (see: claude-profiles list)"
+}
+
+# Name used on screen for a profile whose data folder is $1.
+name_for_dir() {
+  local n
+  while IFS= read -r n; do
+    [ "$(data_dir "$n")" = "$1" ] && { printf '%s' "$n"; return; }
+  done < <(profile_names)
+  printf '%s' "$1"
+}
+
+open_profile() {
+  if [ "$TEST_MODE" = 1 ]; then
+    [ -z "${CLAUDE_PROFILES_TEST_OPEN_LOG:-}" ] || printf '%s\n' "$1" >> "$CLAUDE_PROFILES_TEST_OPEN_LOG"
+    return 0
+  fi
+  if is_default "$1"; then open -a "$CLAUDE_APP"
+  else open "$(app_path "$1")"; fi
+}
+
+# Path of the app macOS sends claude:// links to.
+claude_link_handler() {
+  if [ "$TEST_MODE" = 1 ]; then printf '%s' "${CLAUDE_PROFILES_TEST_LINK_HANDLER:-}"; return; fi
+  osascript -l JavaScript -e '
+ObjC.import("AppKit");
+var u = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("claude://open"));
+u.isNil() ? "" : ObjC.unwrap(u.path);' 2>/dev/null || true
+}
+
+# Other app bundles that pretend to be Claude (copies, renamed copies, edited copies).
+find_claude_copies() {
+  local real app d
+  real=$(cd "$CLAUDE_APP" 2>/dev/null && pwd -P || printf '%s' "$CLAUDE_APP")
+  {
+    while IFS= read -r d; do
+      [ -n "$d" ] || continue
+      for app in "$d"/*.app; do
+        [ -d "$app" ] && printf '%s\n' "$app"
+      done
+    done < <(printf '%s\n' "$SCAN_DIRS" | tr ':' '\n')
+    if [ "$TEST_MODE" != 1 ]; then
+      mdfind "kMDItemCFBundleIdentifier == '$CLAUDE_BUNDLE_ID'" 2>/dev/null || true
+    fi
+  } | sort -u | while IFS= read -r app; do
+    [ -d "$app" ] || continue
+    [ "$(cd "$app" && pwd -P)" = "$real" ] && continue
+    launcher_name "$app" >/dev/null && continue
+    case "$app" in "$real"/*|*/AppTranslocation/*|"$TRASH_DIR"/*) continue ;; esac
+    if [ "$(bundle_id "$app")" = "$CLAUDE_BUNDLE_ID" ] || handles_claude_links "$app"; then
+      printf '%s\n' "$app"
+    fi
+  done
+}
+
+# "profileA<TAB>profileB" for every pair of profiles signed in to the same account.
+shared_account_pairs() {
+  local n acct pair seen=""
+  while IFS= read -r n; do
+    acct=$(account_of "$n")
+    [ -n "$acct" ] || continue
+    for pair in $seen; do
+      if [ "${pair#*=}" = "$acct" ]; then printf '%s\t%s\n' "${pair%%=*}" "$n"; fi
+    done
+    seen="$seen $n=$acct"
+  done < <(profile_names)
+}
+
+profile_json() {
+  local n="$1" pid acct
+  pid=$(pid_of "$n")
+  acct=$(account_of "$n")
+  printf '{"name":%s,"open":%s,"pid":%s,"account":%s,"theme":%s,"app":%s,"dataDir":%s}' \
+    "$(json_str "$n")" \
+    "$(json_bool "$([ -n "$pid" ] && echo 1 || echo 0)")" \
+    "${pid:-null}" \
+    "$(json_str_or_null "$acct")" \
+    "$(json_str "$(theme_of "$n")")" \
+    "$(json_str "$(app_path "$n")")" \
+    "$(json_str "$(data_dir "$n")")"
+}
+
+# ---------------------------------------------------------------- launcher
+
+# Set a string key in a plist, adding it if it isn't there.
+plist_put() {
+  /usr/libexec/PlistBuddy -c "Set :$2 $3" "$1" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :$2 string $3" "$1"
+}
+
+build_launcher() {
+  local name="$1" app="$2" dir="$3" tmp out plist icon id
+  tmp=$(mktemp -d)
+
+  cat > "$tmp/launcher.applescript" <<EOF
+-- Made by claude-profiles $VERSION (https://github.com/shon10/claude-profiles).
+-- Opens Claude with the "$name" profile's own data folder.
+set claudeApp to "$CLAUDE_APP"
+set dataDir to "$dir"
+do shell script "open -n -a " & quoted form of claudeApp & " --args " & quoted form of ("--user-data-dir=" & dataDir)
+EOF
+  out="$tmp/Claude $name.app"
+  osacompile -o "$out" "$tmp/launcher.applescript" 2>"$tmp/err" \
+    || { cat "$tmp/err" >&2; rm -rf "$tmp"; die "could not build the launcher"; }
+  plist="$out/Contents/Info.plist"
+
+  # Use Claude's own icon. The compiled asset catalog would override it, so drop that.
+  icon=$(ls "$CLAUDE_APP"/Contents/Resources/*.icns 2>/dev/null | head -1 || true)
+  if [ -n "$icon" ]; then
+    cp "$icon" "$out/Contents/Resources/applet.icns"
+    rm -f "$out/Contents/Resources/Assets.car"
+    /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$plist" 2>/dev/null || true
+  fi
+
+  id="local.claude-profiles.$(printf '%s' "$name" | tr '_' '-')"
+  plist_put "$plist" CFBundleIdentifier "$id"
+  plist_put "$plist" CFBundleName "Claude $name"
+  plist_put "$plist" "$MARK_KEY" "$name"
+
+  codesign --force --sign - "$out" >/dev/null 2>&1 || { rm -rf "$tmp"; die "could not sign the launcher"; }
+  mkdir -p "$APPS_DIR"
+  mv "$out" "$app"
+  rm -rf "$tmp"
+  touch "$app"
+  lsregister -f "$app"
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_create() {
+  local name="" theme="" force=0 app dir
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --theme) theme="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+      --theme=*) theme="${1#*=}"; shift ;;
+      --force) force=1; shift ;;
+      -*) usage_error "unknown option $1" ;;
+      *) [ -z "$name" ] || usage_error "too many arguments"; name="$1"; shift ;;
+    esac
+  done
+  [ -n "$name" ] || usage_error "usage: claude-profiles create <name> [--theme light|dark|system] [--force]"
+  valid_name "$name" || usage_error "profile names use letters, digits, - and _ (up to 31 characters)."
+  is_default "$name" && usage_error "'default' is your normal Claude app; pick another name."
+  [ -z "$theme" ] || valid_theme "$theme"
+  need_claude
+
+  app=$(app_path "$name")
+  dir=$(data_dir "$name")
+  if [ -e "$app" ]; then
+    if launcher_name "$app" >/dev/null; then
+      [ "$force" = 1 ] || die "profile '$name' already exists. Use --force to rebuild its launcher (the login is kept)."
+    else
+      [ "$force" = 1 ] || die "$app already exists and was not made by claude-profiles. Use --force to move it to the Bin and replace it."
+    fi
+    trash "$app"
+  fi
+
+  build_launcher "$name" "$app" "$dir"
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  [ -z "$theme" ] || set_theme "$name" "$theme"
+
+  if [ "$JSON" = 1 ]; then
+    printf '{"profile":%s}\n' "$(profile_json "$name")"
+  else
+    info "Created profile '$name'."
+    info "  App:  $app"
+    info "  Data: $dir"
+    info ""
+    info "Next: claude-profiles login $name"
+  fi
+}
+
+set_theme() {
+  local name="$1" theme="$2" dir
+  [ -z "$(pid_of "$name")" ] || die "profile '$name' is open. Quit it first (Claude saves its settings when it quits)."
+  dir=$(data_dir "$name")
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  json_set "$dir/config.json" userThemeMode "$theme"
+}
+
+cmd_theme() {
+  [ $# -eq 2 ] || usage_error "usage: claude-profiles theme <profile> light|dark|system"
+  need_profile "$1"
+  valid_theme "$2"
+  set_theme "$1" "$2"
+  if [ "$JSON" = 1 ]; then
+    printf '{"profile":%s}\n' "$(profile_json "$1")"
+  else
+    info "Profile '$1' will use the $2 theme next time it opens."
+  fi
+}
+
+cmd_list() {
+  [ $# -eq 0 ] || usage_error "usage: claude-profiles list"
+  local n acct theme running fmt first=1 pairs a b
+  pairs=$(shared_account_pairs)
+
+  if [ "$JSON" = 1 ]; then
+    printf '{"profiles":['
+    while IFS= read -r n; do
+      [ "$first" = 1 ] || printf ','
+      profile_json "$n"
+      first=0
+    done < <(profile_names)
+    printf '],"sharedAccounts":['
+    first=1
+    while IFS=$'\t' read -r a b; do
+      [ -n "$a" ] || continue
+      [ "$first" = 1 ] || printf ','
+      printf '[%s,%s]' "$(json_str "$a")" "$(json_str "$b")"
+      first=0
+    done <<< "$pairs"
+    printf ']}\n'
+    return 0
+  fi
+
+  fmt='%-14s %-8s %-10s %-7s %s\n'
+  # shellcheck disable=SC2059
+  printf "$fmt" PROFILE OPEN ACCOUNT THEME APP
+  while IFS= read -r n; do
+    acct=$(account_of "$n")
+    theme=$(theme_of "$n")
+    if [ -n "$(pid_of "$n")" ]; then running=yes; else running=no; fi
+    # shellcheck disable=SC2059
+    printf "$fmt" "$n" "$running" "${acct:0:8}" "$theme" "$(app_path "$n")"
+  done < <(profile_names)
+  info ""
+  info "ACCOUNT is the start of Claude's internal account ID (the email isn't stored where this tool can read it)."
+  while IFS=$'\t' read -r a b; do
+    if [ -n "$a" ]; then warn "profiles '$a' and '$b' are signed in to the same account. Fix it with: claude-profiles login $b"; fi
+  done <<< "$pairs"
+  return 0
+}
+
+cmd_open() {
+  [ $# -eq 1 ] || usage_error "usage: claude-profiles open <profile>"
+  need_profile "$1"
+  open_profile "$1"
+  if [ "$JSON" = 1 ]; then printf '{"opened":%s}\n' "$(json_str "$1")"; fi
+  return 0
+}
+
+cmd_login() {
+  local name="" quit_others=0 timeout=600 dir others before after waited=0 pid odir reopen="" n shared="" handler signed_in=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --quit-others) quit_others=1; shift ;;
+      --timeout) timeout="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+      --timeout=*) timeout="${1#*=}"; shift ;;
+      -*) usage_error "unknown option $1" ;;
+      *) [ -z "$name" ] || usage_error "too many arguments"; name="$1"; shift ;;
+    esac
+  done
+  [ -n "$name" ] || usage_error "usage: claude-profiles login <profile> [--quit-others] [--timeout SECONDS]"
+  [[ "$timeout" =~ ^[0-9]+$ ]] || usage_error "--timeout takes a number of seconds"
+  need_profile "$name"
+  need_claude
+  dir=$(data_dir "$name")
+
+  # The browser hands the sign-in back through a claude:// link, and macOS gives
+  # that link to the Claude that opened first. So nothing else may be open.
+  others=$(running_instances | awk -F'\t' -v d="$dir" '$2 != d')
+  if [ -n "$others" ]; then
+    info "Other Claude windows are open:"
+    while IFS=$'\t' read -r pid odir; do
+      info "  - $(name_for_dir "$odir")"
+    done <<< "$others"
+    info "The sign-in would go to one of them instead of '$name'."
+    if [ "$quit_others" = 0 ]; then
+      die "quit them first (Cmd+Q), or re-run with --quit-others."
+    fi
+    confirm "Quit those Claude windows now?" || die "cancelled."
+    while IFS=$'\t' read -r pid odir; do
+      reopen="$reopen$(name_for_dir "$odir")"$'\n'
+      stop_pid "$pid"
+    done <<< "$others"
+    for _ in $(seq 1 30); do
+      [ -z "$(running_instances | awk -F'\t' -v d="$dir" '$2 != d')" ] && break
+      sleep 1
+    done
+    [ -z "$(running_instances | awk -F'\t' -v d="$dir" '$2 != d')" ] \
+      || die "some Claude windows are still open; quit them by hand and try again."
+  fi
+
+  handler=$(claude_link_handler)
+  case "$handler" in
+    ""|"$CLAUDE_APP") ;;
+    *) warn "macOS sends sign-in links to $handler, not $CLAUDE_APP. Run: claude-profiles doctor --fix" ;;
+  esac
+
+  before=$(account_of "$name")
+  open_profile "$name"
+
+  info ""
+  info "Claude '$name' is opening. In that window:"
+  info "  1. If it is already signed in to the wrong account, log out from the account menu (bottom left)."
+  info "  2. Sign in. Claude sends you to your web browser, and the browser decides the account:"
+  info "     - safest: choose 'Continue with email' and type the email you want, or"
+  info "     - with Google, pick the right Google account ('Use another account'), or"
+  info "     - log out of claude.ai in the browser first, or use a private window."
+  info ""
+  info "Waiting for the sign-in (Ctrl-C to stop waiting)..."
+
+  while [ "$waited" -lt "$timeout" ]; do
+    after=$(account_of "$name")
+    if [ -n "$after" ] && [ "$after" != "$before" ]; then break; fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+
+  after=$(account_of "$name")
+  if [ -n "$after" ] && [ "$after" != "$before" ]; then
+    signed_in=1
+    info "Signed in: profile '$name' now holds account ${after:0:8}."
+    while IFS= read -r n; do
+      [ "$n" = "$name" ] && continue
+      if [ "$(account_of "$n")" = "$after" ]; then
+        shared="$shared$n"$'\n'
+        warn "profile '$n' is signed in to that same account. The browser probably picked the wrong one; log out in '$name' and try again."
+      fi
+    done < <(profile_names)
+  else
+    info "Didn't see a new sign-in. If you did sign in (or kept the same account), check with: claude-profiles list"
+  fi
+
+  if [ -n "$reopen" ]; then
+    while IFS= read -r n; do
+      if [ -n "$n" ] && profile_exists "$n"; then open_profile "$n"; fi
+    done <<< "$reopen"
+    info "Reopened the Claude windows that were closed."
+  fi
+
+  if [ "$JSON" = 1 ]; then
+    printf '{"profile":%s,"signedIn":%s,"account":%s,"previousAccount":%s,"sharedWith":%s,"reopened":%s}\n' \
+      "$(json_str "$name")" "$(json_bool "$signed_in")" \
+      "$(json_str_or_null "$after")" "$(json_str_or_null "$before")" \
+      "$(printf '%s' "$shared" | json_lines)" "$(printf '%s' "$reopen" | json_lines)"
+  fi
+  return 0
+}
+
+cmd_remove() {
+  local name="" data=0 app dir data_removed=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --data) data=1; shift ;;
+      -*) usage_error "unknown option $1" ;;
+      *) [ -z "$name" ] || usage_error "too many arguments"; name="$1"; shift ;;
+    esac
+  done
+  [ -n "$name" ] || usage_error "usage: claude-profiles remove <profile> [--data]"
+  is_default "$name" && usage_error "the default profile is your normal Claude app; it can't be removed here."
+  need_profile "$name"
+  [ -z "$(pid_of "$name")" ] || die "profile '$name' is open. Quit it first."
+  app=$(app_path "$name")
+  dir=$(data_dir "$name")
+  trash "$app"
+  info "Moved $app to the Bin."
+  if [ "$data" = 1 ] && [ -d "$dir" ]; then
+    if confirm "Also move its data folder (login, chats cache, settings) to the Bin? $dir"; then
+      trash "$dir"
+      data_removed=1
+      info "Moved $dir to the Bin."
+    else
+      info "Kept $dir"
+    fi
+  elif [ -d "$dir" ]; then
+    info "Kept its data folder: $dir (remove with --data)"
+  fi
+  if [ "$JSON" = 1 ]; then
+    printf '{"removed":%s,"app":%s,"dataDir":%s,"dataRemoved":%s}\n' \
+      "$(json_str "$name")" "$(json_str "$app")" "$(json_str "$dir")" "$(json_bool "$data_removed")"
+  fi
+  return 0
+}
+
+DOCTOR_PROBLEMS=0
+DOCTOR_CHECKS=""
+
+# add_check <id> <ok 1/0> <fixed 1/0> <message> [extra JSON fields]
+add_check() {
+  local line
+  if [ "$2" = 1 ]; then line="ok    $4"
+  elif [ "$3" = 1 ]; then line="fixed $4"
+  else line="FAIL  $4"; DOCTOR_PROBLEMS=$((DOCTOR_PROBLEMS + 1)); fi
+  info "$line"
+  [ -z "$DOCTOR_CHECKS" ] || DOCTOR_CHECKS="$DOCTOR_CHECKS,"
+  DOCTOR_CHECKS="$DOCTOR_CHECKS{\"id\":$(json_str "$1"),\"ok\":$(json_bool "$2"),\"fixed\":$(json_bool "$3"),\"message\":$(json_str "$4")${5:+,$5}}"
+}
+
+cmd_doctor() {
+  local fix=0 copies count handler app a b fixed msg
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --fix) fix=1; shift ;;
+      *) usage_error "usage: claude-profiles doctor [--fix]" ;;
+    esac
+  done
+
+  if [ ! -d "$CLAUDE_APP" ]; then
+    add_check claude-installed 0 0 "Claude not found at $CLAUDE_APP. Install it from claude.ai/download." \
+      "\"path\":$(json_str "$CLAUDE_APP")"
+  else
+    add_check claude-installed 1 0 "Claude is installed ($CLAUDE_APP)" "\"path\":$(json_str "$CLAUDE_APP")"
+    if [ "$TEST_MODE" = 1 ] || codesign --verify --deep "$CLAUDE_APP" >/dev/null 2>&1; then
+      add_check claude-signature 1 0 "Claude's signature is intact"
+    else
+      add_check claude-signature 0 0 "$CLAUDE_APP has been modified (broken signature). Reinstall Claude from claude.ai/download."
+    fi
+
+    copies=$(find_claude_copies)
+    if [ -z "$copies" ]; then
+      add_check stray-copies 1 0 "No stray copies of Claude" '"paths":[]'
+    else
+      count=$(printf '%s\n' "$copies" | grep -c .)
+      info "      These copies of Claude share sign-in links (and usually the data folder) with the real app:"
+      while IFS= read -r app; do info "        $app"; done <<< "$copies"
+      fixed=0
+      if [ "$fix" = 1 ] && confirm "Move these copies to the Bin? (Use 'claude-profiles create' for extra accounts instead.)"; then
+        while IFS= read -r app; do trash "$app"; done <<< "$copies"
+        fixed=1
+      fi
+      if [ "$fixed" = 1 ]; then msg="Moved $count copy/copies of Claude to the Bin"
+      else msg="Found $count other copy/copies of Claude"; fi
+      add_check stray-copies 0 "$fixed" "$msg" "\"paths\":$(printf '%s\n' "$copies" | json_lines)"
+    fi
+
+    handler=$(claude_link_handler)
+    if [ "$handler" = "$CLAUDE_APP" ]; then
+      add_check link-handler 1 0 "Sign-in links (claude://) go to $CLAUDE_APP" "\"handler\":$(json_str "$handler")"
+    else
+      fixed=0
+      if [ "$fix" = 1 ]; then
+        lsregister -f "$CLAUDE_APP"
+        handler=$(claude_link_handler)
+        [ "$handler" != "$CLAUDE_APP" ] || fixed=1
+      fi
+      if [ "$fixed" = 1 ]; then msg="Sign-in links (claude://) now go to $CLAUDE_APP"
+      else msg="Sign-in links (claude://) go to ${handler:-nothing}, not $CLAUDE_APP"; fi
+      add_check link-handler 0 "$fixed" "$msg" "\"handler\":$(json_str_or_null "$handler")"
+    fi
+  fi
+
+  while IFS=$'\t' read -r a b; do
+    [ -n "$a" ] || continue
+    add_check shared-account 0 0 "Profiles '$a' and '$b' are signed in to the same account. Fix: claude-profiles login $b" \
+      "\"profiles\":[$(json_str "$a"),$(json_str "$b")]"
+  done <<< "$(shared_account_pairs)"
+
+  if [ "$JSON" = 1 ]; then
+    printf '{"ok":%s,"problems":%s,"checks":[%s]}\n' \
+      "$(json_bool "$([ "$DOCTOR_PROBLEMS" = 0 ] && echo 1 || echo 0)")" "$DOCTOR_PROBLEMS" "$DOCTOR_CHECKS"
+  elif [ "$DOCTOR_PROBLEMS" = 0 ]; then
+    info ""
+    info "Everything looks fine."
+  else
+    info ""
+    if [ "$fix" = 1 ]; then info "$DOCTOR_PROBLEMS problem(s) left that need you (see above)."
+    else info "$DOCTOR_PROBLEMS problem(s). Run 'claude-profiles doctor --fix' to repair what can be repaired."; fi
+  fi
+  [ "$DOCTOR_PROBLEMS" = 0 ] || exit "$EXIT_PROBLEMS"
+}
+
+usage() {
+  cat <<EOF
+claude-profiles $VERSION: run more than one Claude desktop account on macOS.
+Unofficial; not affiliated with Anthropic.
+
+Usage:
+  claude-profiles create <name> [--theme light|dark|system] [--force]
+      Add a profile: an app called "Claude <name>" with its own login.
+  claude-profiles login <name> [--quit-others] [--timeout SECONDS]
+      Sign a profile in to an account, making sure the sign-in lands in that profile.
+  claude-profiles list
+      Show each profile, whether it's open, and which account it holds.
+  claude-profiles open <name>
+      Open a profile ('default' is your normal Claude).
+  claude-profiles theme <name> light|dark|system
+      Give a profile its own theme so you can tell the windows apart.
+  claude-profiles remove <name> [--data]
+      Move a profile's app (and with --data, its login and settings) to the Bin.
+  claude-profiles doctor [--fix]
+      Find copies of Claude and other setups that send sign-ins to the wrong app.
+
+Options:
+  --json          Print one JSON object on stdout (messages go to stderr).
+  -y, --yes       Don't ask before acting.
+  -h, --help      Show this help.
+  -V, --version   Show the version.
+
+Exit codes: 0 ok, 1 error, 2 bad usage, 3 doctor found problems.
+
+Environment:
+  CLAUDE_PROFILES_CLAUDE_APP    Path to Claude.app (default /Applications/Claude.app)
+  CLAUDE_PROFILES_APPS_DIR      Where profile apps go (default /Applications)
+  CLAUDE_PROFILES_SUPPORT_DIR   Where data folders go (default ~/Library/Application Support)
+EOF
+}
+
+main() {
+  local args=() a
+  for a in "$@"; do
+    case "$a" in
+      -y|--yes) ASSUME_YES=1 ;;
+      --json) JSON=1 ;;
+      *) args+=("$a") ;;
+    esac
+  done
+  set -- ${args[@]+"${args[@]}"}
+
+  [ "$(uname -s)" = Darwin ] || die "this tool only works on macOS."
+
+  local cmd="${1:-help}"
+  [ $# -gt 0 ] && shift
+  case "$cmd" in
+    create)  cmd_create "$@" ;;
+    login)   cmd_login "$@" ;;
+    list|ls) cmd_list "$@" ;;
+    open)    cmd_open "$@" ;;
+    theme)   cmd_theme "$@" ;;
+    remove|rm) cmd_remove "$@" ;;
+    doctor)  cmd_doctor "$@" ;;
+    -h|--help|help) usage ;;
+    -V|--version|version)
+      if [ "$JSON" = 1 ]; then printf '{"version":%s}\n' "$(json_str "$VERSION")"
+      else info "claude-profiles $VERSION"; fi ;;
+    *) usage >&2; exit "$EXIT_USAGE" ;;
+  esac
+}
+
+main "$@"

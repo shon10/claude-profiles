@@ -1,0 +1,39 @@
+{
+  "name": "claude-desktop-profiles",
+  "version": "0.1.0",
+  "description": "Run more than one Claude desktop account side by side on macOS (unofficial).",
+  "keywords": ["claude", "claude-desktop", "multiple-accounts", "profiles", "macos", "cli"],
+  "homepage": "https://github.com/shon10/claude-profiles#readme",
+  "bugs": "https://github.com/shon10/claude-profiles/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shon10/claude-profiles.git"
+  },
+  "license": "MIT",
+  "os": ["darwin"],
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "js/index.js",
+  "types": "js/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./js/index.d.ts",
+      "import": "./js/index.mjs",
+      "require": "./js/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "claude-profiles": "bin/claude-profiles"
+  },
+  "files": [
+    "bin/claude-profiles",
+    "js/index.js",
+    "js/index.mjs",
+    "js/index.d.ts"
+  ],
+  "scripts": {
+    "test": "node --test js/test/index.test.js"
+  }
+}
