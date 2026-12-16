@@ -5,7 +5,7 @@ class ClaudeProfiles < Formula
   desc "Run more than one Claude desktop account side by side on macOS"
   homepage "https://github.com/shon10/claude-profiles"
   url "https://github.com/shon10/claude-profiles/archive/refs/tags/v0.1.4.tar.gz"
-  sha256 "ef98947f299207b7e3c908efb10e1a973f20d35457edc8cece94f89c66b3d21f"
+  sha256 "e6ccba7e1936c5281c4a2c9057ce57820ad6a0a0223130cfb4b03aa65747ecac"
   license "MIT"
   head "https://github.com/shon10/claude-profiles.git", branch: "main"
 
