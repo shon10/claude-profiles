@@ -3,7 +3,7 @@
 # Runs when a GitHub release is published, or by hand from the Actions tab
 # ("Run workflow"): by hand it only builds and checks, unless you untick
 # "dry run". Both registries use trusted publishing, so this repo holds no
-# tokens. One-time setup is in README.md under "Releasing".
+# tokens. One-time setup is in CONTRIBUTING.md under "Releasing".
 
 name: Release
 
